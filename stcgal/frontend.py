@@ -33,6 +33,7 @@ from stcgal.protocols import Stc12Protocol
 from stcgal.protocols import Stc15Protocol
 from stcgal.protocols import Stc15AProtocol
 from stcgal.protocols import StcUsb15Protocol
+from stcgal.protocols import StcUsb8Protocol
 from stcgal.protocols import Stc8Protocol
 from stcgal.protocols import Stc8dProtocol
 from stcgal.protocols import Stc8gProtocol
@@ -77,6 +78,8 @@ class StcGal:
                 self.protocol = Stc8gProtocol(opts.port, opts.handshake, opts.baud, round(opts.trim * 1000))
         elif opts.protocol == "usb15":
             self.protocol = StcUsb15Protocol()
+        elif opts.protocol == "usb8":
+            self.protocol = StcUsb8Protocol(round(opts.trim * 1000))
         else:
             self.protocol = StcAutoProtocol(opts.port, opts.handshake, opts.baud)
         self.protocol.debug = opts.debug
@@ -266,7 +269,7 @@ def cli():
                         choices=["dtr", "rts", "dtr_inverted", "rts_inverted"], default="dtr")
     parser.add_argument("-r", "--resetcmd",  help="shell command for board power-cycling (instead of DTR assertion)", action="store")
     parser.add_argument("-P", "--protocol", help="protocol version (default: auto)",
-                        choices=["stc89", "stc89a", "stc12a", "stc12b", "stc12", "stc15a", "stc15", "stc8", "stc8d", "stc8g", "usb15", "auto"], default="auto")
+                        choices=["stc89", "stc89a", "stc12a", "stc12b", "stc12", "stc15a", "stc15", "stc8", "stc8d", "stc8g", "usb15", "usb8", "auto"], default="auto")
     parser.add_argument("-p", "--port", help="serial port device", default="/dev/ttyUSB0")
     parser.add_argument("-b", "--baud", help="transfer baud rate (default: 115200)", type=BaudType(), default=115200)
     parser.add_argument("-l", "--handshake", help="handshake baud rate (default: 2400)", type=BaudType(), default=2400)

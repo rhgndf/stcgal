@@ -33,7 +33,7 @@ setup(
     packages = find_packages(exclude=["doc", "tests"]),
     install_requires = ["pyserial>=3.0", "tqdm>=4.0.0"],
     extras_require = {
-        "usb": ["pyusb>=1.0.0"]
+        "usb": ["pyusb>=1.0.0", "hidapi>=0.15"]
     },
     entry_points = {
         "console_scripts": [

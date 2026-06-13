@@ -47,6 +47,12 @@ try:
 except ImportError:
     _usb_available = False
 
+try:
+    import hid
+    _hid_available = True
+except ImportError:
+    _hid_available = False
+
 
 class StcFramingException(Exception):
     """Something wrong with packet framing or checksum"""
@@ -2141,6 +2147,253 @@ class Stc8Protocol(Stc15Protocol):
         packet = bytes([0xff])
         self.write_packet(packet)
         self.ser.close()
+        print("Disconnected!")
+
+
+class StcUsb8Protocol(Stc8Protocol):
+    """Protocol handler for STC8H8KxxU USB HID ISP"""
+
+    PROGRAM_BLOCKSIZE = 128
+
+    """VID of STC USB Writer (HID1)"""
+    USB_VID = 0x34bf
+
+    """PID of STC USB Writer (HID1)"""
+    USB_PID = 0x1001
+
+    HID_REPORT_SIZE = 64
+    HID_TIMEOUT = 1000
+
+    OPTION_BLOCK_PREFIX = bytes([
+        0xff, 0xff, 0xff, 0x00, 0xff, 0xff, 0x00, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0xff,
+    ])
+
+    OPTION_BLOCK_SUFFIX = bytes([
+        0xff, 0xff, 0xff, 0xff, 0x3e, 0xbf, 0xaf, 0xf7, 0xfe,
+    ])
+
+    # Hardware USB download only supports these preset IRC frequencies.
+    # Each value maps to the trim bytes programmed into the option block.
+    # Protocol and trim values courtesy of:
+    # https://github.com/wagiminator/MCU-Flash-Tools/blob/main/stc8usb.py
+    FREQUENCY_TRIMS = {
+         5529600: bytes([0x28, 0x20, 4]),
+         6000000: bytes([0x48, 0x20, 4]),
+        11059200: bytes([0x28, 0x20, 2]),
+        12000000: bytes([0x48, 0x20, 2]),
+        18432000: bytes([0x56, 0x30, 2]),
+        20000000: bytes([0x73, 0x30, 2]),
+        22118400: bytes([0x28, 0x20, 1]),
+        24000000: bytes([0x48, 0x20, 1]),
+        27000000: bytes([0x7a, 0x20, 1]),
+        30000000: bytes([0xb1, 0x20, 1]),
+        33177600: bytes([0xe9, 0x20, 1]),
+        35000000: bytes([0x44, 0x30, 1]),
+        36864000: bytes([0x56, 0x30, 1]),
+        40000000: bytes([0x73, 0x30, 1]),
+        44236800: bytes([0x9f, 0x30, 1]),
+        48000000: bytes([0xc6, 0x30, 1]),
+    }
+
+    def __init__(self, trim):
+        # XXX: serial parameters are unused, but required by the base class
+        Stc8Protocol.__init__(self, "", 0, 0, trim)
+        self.dev = None
+        self.trim_frequency = 24000000 if trim <= 0 else int(trim)
+
+    def get_trim_frequency(self):
+        if self.trim_frequency not in self.FREQUENCY_TRIMS:
+            accepted = ", ".join([self.format_frequency_khz(f)
+                                  for f in sorted(self.FREQUENCY_TRIMS)])
+            raise StcProtocolException(
+                "unsupported USB8 frequency %s kHz; accepted values: %s" %
+                (self.format_frequency_khz(self.trim_frequency), accepted)
+            )
+        return self.trim_frequency
+
+    @staticmethod
+    def format_frequency_khz(frequency):
+        if frequency % 1000:
+            return "%.1f" % (frequency / 1000.0)
+        return str(frequency // 1000)
+
+    def dump_packet(self, data, receive=True):
+        if self.debug:
+            print("%s HID data: %s" % (("<-" if receive else "->"),
+                  Utils.hexstr(data, " ")), file=sys.stderr)
+
+    def write_packet(self, packet_data, epilogue_len = 0):
+        """Send one STC packet as one or more 64-byte HID reports."""
+
+        packet = bytes()
+        packet += self.PACKET_START
+        packet += self.PACKET_HOST
+        packet += struct.pack(">H", len(packet_data) + 6)
+        packet += bytes(packet_data)
+        packet += struct.pack(">H", sum(packet[2:]) & 0xffff)
+        packet += self.PACKET_END
+
+        if len(packet) % self.HID_REPORT_SIZE:
+            packet += bytes([0x00] * (self.HID_REPORT_SIZE -
+                                      (len(packet) % self.HID_REPORT_SIZE)))
+
+        self.dump_packet(packet, receive=False)
+        # hidapi expects each report to be prefixed with a report ID byte
+        # (0x00 for devices with a single, unnumbered report)
+        for i in range(0, len(packet), self.HID_REPORT_SIZE):
+            self.dev.write(bytes([0x00]) + packet[i:i+self.HID_REPORT_SIZE])
+
+    def read_packet(self):
+        """Read and validate one STC packet from a 64-byte HID report."""
+
+        packet = self.dev.read(self.HID_REPORT_SIZE, self.HID_TIMEOUT)
+        packet = bytes(packet)
+        if len(packet) != self.HID_REPORT_SIZE:
+            self.dump_packet(packet)
+            raise StcFramingException("incorrect HID report size")
+        if packet[0:2] != self.PACKET_START:
+            self.dump_packet(packet)
+            raise StcFramingException("incorrect frame start")
+        if packet[2] != self.PACKET_MCU[0]:
+            self.dump_packet(packet)
+            raise StcFramingException("incorrect packet direction magic")
+
+        packet_len, = struct.unpack(">H", packet[3:5])
+        frame_len = packet_len + 2
+        if packet_len < 6 or frame_len > self.HID_REPORT_SIZE:
+            self.dump_packet(packet)
+            raise StcFramingException("invalid frame length")
+
+        frame = packet[:frame_len]
+        if frame[-1] != self.PACKET_END[0]:
+            self.dump_packet(packet)
+            raise StcFramingException("incorrect frame end")
+
+        packet_csum, = struct.unpack(">H", frame[-3:-1])
+        calc_csum = sum(frame[2:-3]) & 0xffff
+        if packet_csum != calc_csum:
+            self.dump_packet(packet)
+            raise StcFramingException("packet checksum mismatch")
+
+        self.dump_packet(packet, receive=True)
+        return frame[5:-3]
+
+    def connect(self, autoreset=False, resetcmd=False, resetpin=False):
+        """Connect to USB HID device and read status packet."""
+
+        # HID support is optional. Provide an error if hidapi is not available.
+        if not _hid_available:
+            raise StcProtocolException(
+                "HID support not available. " +
+                "hidapi is not installed or not working correctly.")
+
+        print("Waiting for MCU, please enter USB HID ISP mode: ", end="")
+        sys.stdout.flush()
+
+        # wait for the device to enumerate and send a valid status packet
+        self.dev = hid.device()
+        self.status_packet = None
+        while not self.status_packet:
+            try:
+                self.dev.open(self.USB_VID, self.USB_PID)
+            except IOError:
+                time.sleep(0.5)
+                continue
+            try:
+                self.write_packet(bytes([0x00]))
+                self.status_packet = self.read_packet()
+                # the bootloader echoes the command byte (0x00 for init)
+                if len(self.status_packet) < 40 or self.status_packet[0] != 0x00:
+                    self.status_packet = None
+                    raise StcFramingException
+            except (StcFramingException, IOError):
+                self.dev.close()
+                time.sleep(0.5)
+
+        self.initialize_model()
+        print("done")
+
+    def initialize_status(self, packet):
+        """Decode status packet, defaulting to the preset trim frequency."""
+
+        super().initialize_status(packet)
+        # hardware USB download always runs at a preset IRC frequency
+        if not self.mcu_clock_hz:
+            self.mcu_clock_hz = self.get_trim_frequency()
+
+    def handshake(self):
+        print("Initializing: ", end="")
+        sys.stdout.flush()
+
+        # set baudrate (ignored by hardware USB, but expected by the BSL)
+        self.write_packet(bytes([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80]))
+        response = self.read_packet()
+        if len(response) < 1 or response[0] != 0x01:
+            raise StcProtocolException("incorrect magic in handshake packet")
+
+        # check baudrate
+        self.write_packet(bytes([0x05, 0x00, 0x00, 0x5a, 0xa5]))
+        response = self.read_packet()
+        if len(response) < 1 or response[0] != 0x05:
+            raise StcProtocolException("incorrect magic in handshake packet")
+        print("done")
+
+    def erase_flash(self, erase_size, flash_size):
+        print("Erasing flash: ", end="")
+        sys.stdout.flush()
+        self.write_packet(bytes([0x03, 0x00, 0x00, 0x5a, 0xa5]))
+        response = self.read_packet()
+        if len(response) < 1 or response[0] != 0x03:
+            raise StcProtocolException("incorrect magic in erase packet")
+        if len(response) >= 8:
+            self.uid = response[1:8]
+        print("done")
+
+    def program_flash(self, data):
+        """Program flash using 128-byte HID pages."""
+
+        if len(data) % self.PROGRAM_BLOCKSIZE:
+            data += bytes([0xff] * (self.PROGRAM_BLOCKSIZE -
+                                    (len(data) % self.PROGRAM_BLOCKSIZE)))
+
+        for i in range(0, len(data), self.PROGRAM_BLOCKSIZE):
+            packet = bytes([0x32]) if i == 0 else bytes([0x02])
+            packet += struct.pack(">H", i)
+            packet += bytes([0x5a, 0xa5])
+            packet += data[i:i+self.PROGRAM_BLOCKSIZE]
+            self.write_packet(packet)
+            response = self.read_packet()
+            if len(response) < 1 or response[0] != 0x02:
+                raise StcProtocolException("incorrect magic in write packet")
+            self.progress_cb(i, self.PROGRAM_BLOCKSIZE, len(data))
+        self.progress_cb(len(data), self.PROGRAM_BLOCKSIZE, len(data))
+
+    def program_options(self):
+        print("Setting options: ", end="")
+        sys.stdout.flush()
+
+        trim_frequency = self.get_trim_frequency()
+        trim = self.FREQUENCY_TRIMS[trim_frequency]
+        packet = bytes([0x04, 0x00, 0x00, 0x5a, 0xa5])
+        packet += self.OPTION_BLOCK_PREFIX
+        packet += struct.pack(">I", trim_frequency)
+        packet += trim
+        packet += self.OPTION_BLOCK_SUFFIX
+        self.write_packet(packet)
+        response = self.read_packet()
+        if len(response) < 1 or response[0] != 0x04:
+            raise StcProtocolException("incorrect magic in option packet")
+        print("done")
+
+        if self.uid:
+            print("Target UID: %s" % Utils.hexstr(self.uid))
+
+    def disconnect(self):
+        if self.dev:
+            self.write_packet(bytes([0xff]))
+            self.dev.close()
         print("Disconnected!")
 
 

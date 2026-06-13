@@ -5,7 +5,7 @@ Call stcgal with ```-h``` for usage information.
 
 ```
 usage: stcgal [-h] [-e] [-a] [-A {dtr,rts}] [-r RESETCMD]
-              [-P {stc89,stc12a,stc12b,stc12,stc15a,stc15,stc8,stc8d,stc8g,usb15,auto}]
+              [-P {stc89,stc12a,stc12b,stc12,stc15a,stc15,stc8,stc8d,stc8g,usb15,usb8,auto}]
               [-p PORT] [-b BAUD] [-l HANDSHAKE] [-o OPTION] [-t TRIM] [-D]
               [-V]
               [code_image] [eeprom_image]
@@ -27,7 +27,7 @@ options:
   -r RESETCMD, --resetcmd RESETCMD
                         shell command for board power-cycling (instead of DTR
                         assertion)
-  -P {stc89,stc12a,stc12b,stc12,stc15a,stc15,stc8,stc8d,stc8g,usb15,auto}, --protocol {stc89,stc12a,stc12b,stc12,stc15a,stc15,stc8,stc8d,stc8g,usb15,auto}
+  -P {stc89,stc12a,stc12b,stc12,stc15a,stc15,stc8,stc8d,stc8g,usb15,usb8,auto}, --protocol {stc89,stc12a,stc12b,stc12,stc15a,stc15,stc8,stc8d,stc8g,usb15,usb8,auto}
                         protocol version (default: auto)
   -p PORT, --port PORT  serial port device
   -b BAUD, --baud BAUD  transfer baud rate (default: 115200)
@@ -68,6 +68,7 @@ and MCU series is as follows:
 * ```stc8d``` All STC8 and STC32 series
 * ```stc8g``` STC8G1 and STC8H1 series
 * ```usb15``` USB support on STC15W4 series
+* ```usb8``` USB HID support on STC8H8KxxU series
 
 The text files in the doc/reverse-engineering subdirectory provide an
 overview over the reverse engineered protocols used by the BSLs. For
@@ -255,3 +256,8 @@ used. USB support in stcgal is experimental and might change in the
 future. USB mode is enabled by using the ```usb15``` protocol. The
 port (```-p```) flag as well as the baudrate options are ignored for
 the USB protocol. RC frequency trimming is not supported.
+
+STC8H8KxxU series have an USB HID-based BSL, enabled with the
+```usb8``` protocol. Only preset IRC frequencies are supported,
+selected with ```-t``` (default 24000 kHz); stcgal lists the
+accepted values if an unsupported frequency is given.

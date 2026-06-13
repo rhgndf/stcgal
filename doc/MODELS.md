@@ -48,7 +48,7 @@ STC8 series
 * STC8H3K64S2 (BSL version: 7.4.1U)
 * STC8H3K64S4 (BSL version: 7.4.1U)
 * STC8H4K64TL (BSL version: 7.4.3U)
-* STC8H8K64U (BSL version: 7.4.4U)
+* STC8H8K64U (BSL version: 7.4.4U, UART and USB HID mode)
 
 STC32 series
 * STC32G12K128-Beta (BSL version: 7.4.4U)
